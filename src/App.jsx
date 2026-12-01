@@ -171,10 +171,19 @@ function App() {
   // Пересчёт итогов с учётом дополнительных строк
   const totalsWithAdditional = processingResult && processingResult.baseTotals ? (() => {
     const additionalTotal = additionalRows.reduce((acc, row) => acc + row.sum, 0);
+    const totalToList = processingResult.baseTotals.totalToList + additionalTotal;
+    const totalWithoutB = processingResult.baseTotals.totalWithoutB + additionalTotal;
+    const { totalByRRC } = processingResult.baseTotals;
+    const percentOnRS = totalByRRC ? totalToList / totalByRRC : null;
+    const percentCosts = percentOnRS !== null ? percentOnRS - 1 : null;
+    const percentWithoutB = totalByRRC ? totalWithoutB / totalByRRC : null;
     return {
       ...processingResult.baseTotals,
-      totalToList: processingResult.baseTotals.totalToList + additionalTotal,
-      totalWithoutB: processingResult.baseTotals.totalWithoutB + additionalTotal,
+      totalToList,
+      totalWithoutB,
+      percentOnRS,
+      percentCosts,
+      percentWithoutB,
       additionalTotal,
       additionalRows,
     };

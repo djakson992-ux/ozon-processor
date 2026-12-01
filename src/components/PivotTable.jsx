@@ -27,7 +27,7 @@ export default function PivotTable({
   const [sortField, setSortField] = useState('sumOnRS'); // 'sumOnRS', 'quantity', 'rrcTotal', 'percentOnRS', 'id', 'article'
   const [sortDirection, setSortDirection] = useState('desc'); // 'asc', 'desc'
 
-  if (!columns || columns.length === 0) {
+  if ((!columns || columns.length === 0) && (!zoneC || zoneC.length === 0)) {
     return (
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 text-center border border-slate-200 dark:border-slate-800 shadow-sm text-slate-500 dark:text-slate-400">
         Нет данных для отображения. Загрузите файлы начислений и нажмите «Обработать».

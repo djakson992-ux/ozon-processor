@@ -2,37 +2,15 @@ import * as XLSX from 'xlsx';
 
 const STORAGE_KEY = 'ozon_price_ref';
 
-// Типы начислений без привязки к артикулу
-const NO_ARTICLE_TYPES = [
-  // Из оригинального ТЗ
-  'Обработка операционных ошибок продавца: отгрузка в нерекомендованный слот',
-  'Обработка операционных ошибок продавца: отгрузка в нерекомендованный слот - отм',
-  'Перечисление за доставку от покупателя',
-  'Сервисный сбор за интеграцию с логистической платформой',
-  'Обработка отменённых и невостребованных товаров',
-  'Агентское вознаграждение Ozon Агрегатор realFBS',
-  
-  // Дополнительные типы из анализа файла
-  'Эквайринг',
-  'Доп. вознаграждение за доставку realFBS',
-  'Услуги Партнёров Ozon на схеме realFBS',
-  'Ozon Рассрочка',
-  'Продвижение с оплатой за заказ',
-  'Оплата за клик',
-  'Подписка Premium Pro',
-  'Подписка Premium Pro (процент)',
-  'Размещение товаров на складах Ozon',
-  'Вывоз товара со склада силами Ozon: Доставка до ПВЗ',
-  'Подготовка товара к вывозу: Валид',
-  'Обработка возвратов Ozon',
-  'Обработка возвратов, отмен и невыкупов партнёрами',
-  'Обратная логистика',
-  'Обработка отправления Drop-off (ПВЗ)',
-  'Обработка отправления Drop-off партнёрами (АПВЗ)',
-  'Обработка операционных ошибок продавца: отмена',
-  'Начисление по спору',
-  'Доставка до места выдачи',
-];
+// Ключи столбца выручки (поддержка старого и нового формата отчётов Ozon)
+const REVENUE_KEYS = new Set([
+  'Продажи|Выручка',
+  'Продажи|Сумма реализации',
+]);
+
+function isRevenueKey(colKey) {
+  return REVENUE_KEYS.has(colKey);
+}
 
 /**
  * Загрузка справочника цен из localStorage
@@ -61,6 +39,54 @@ export function savePriceRef(data) {
 }
 
 /**
+ * Парсинг справочника цен из workbook SheetJS
+ */
+export function parsePriceRefFromWorkbook(workbook) {
+  const sheetName = workbook.SheetNames[0];
+  const worksheet = workbook.Sheets[sheetName];
+  const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+
+  const headerRow = json[0] || [];
+  let idIdx = findColumnIndex(headerRow, ['id', 'article', 'артикул', 'артикул продавца']);
+  let priceIdx = findColumnIndex(headerRow, ['root_price', 'price', 'цена']);
+  let oldPriceIdx = findColumnIndex(headerRow, ['root_old_price', 'old_price']);
+
+  const hasHeader = idIdx !== -1 || priceIdx !== -1;
+  if (idIdx === -1) idIdx = 0;
+  if (priceIdx === -1) priceIdx = 1;
+  if (oldPriceIdx === -1) oldPriceIdx = 2;
+
+  const startRow = hasHeader ? 1 : 0;
+  const priceMap = {};
+
+  for (let i = startRow; i < json.length; i++) {
+    const row = json[i];
+    if (!row || row.length < 2) continue;
+
+    const id = row[idIdx];
+    const rootPrice = parseNumericValue(row[priceIdx]);
+    const rawOldPrice = row[oldPriceIdx];
+    const rootOldPrice =
+      rawOldPrice !== undefined && rawOldPrice !== null && rawOldPrice !== ''
+        ? parseNumericValue(rawOldPrice)
+        : null;
+
+    if (id !== undefined && id !== null) {
+      const idStr = String(id).trim();
+      if (idStr) {
+        // Если есть root_old_price > 0, используем его, иначе root_price
+        const priceToUse = rootOldPrice !== null && rootOldPrice > 0 ? rootOldPrice : rootPrice;
+        if (priceToUse !== null && priceToUse > 0) {
+          priceMap[idStr] = priceToUse;
+        }
+      }
+    }
+  }
+
+  return priceMap;
+}
+
+/**
  * Парсинг файла справочника цен
  * Столбец A (индекс 0) - id
  * Столбец B (индекс 1) - root_price
@@ -73,42 +99,7 @@ export function parsePriceRefFile(file) {
       try {
         const data = new Uint8Array(e.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
-        const sheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[sheetName];
-        
-        // Читаем как массив массивов (по строкам)
-        const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-
-        const priceMap = {};
-        // Пропускаем заголовок (строка 0), начинаем с строки 1
-        for (let i = 1; i < json.length; i++) {
-          const row = json[i];
-          if (!row || row.length < 2) continue;
-          
-          const id = row[0];
-          let rootPrice = row[1];
-          let rootOldPrice = row[2];
-          
-          // Конвертируем значения в числа (поддержка и точки, и запятой)
-          rootPrice = parseNumericValue(rootPrice);
-          rootOldPrice = rootOldPrice !== undefined && rootOldPrice !== null && rootOldPrice !== ''
-            ? parseNumericValue(rootOldPrice)
-            : null;
-          
-          if (id !== undefined && id !== null) {
-            const idStr = String(id).trim();
-            if (idStr) {
-              // Если есть root_old_price > 0, используем его, иначе root_price
-              const priceToUse = (rootOldPrice !== null && rootOldPrice > 0) ? rootOldPrice : rootPrice;
-              
-              if (priceToUse !== null && priceToUse > 0) {
-                priceMap[idStr] = priceToUse;
-              }
-            }
-          }
-        }
-
-        resolve(priceMap);
+        resolve(parsePriceRefFromWorkbook(workbook));
       } catch (err) {
         reject(err);
       }
@@ -119,24 +110,91 @@ export function parsePriceRefFile(file) {
 }
 
 /**
- * Парсинг числового значения (поддержка формата "123.45" и "123,45")
+ * Парсинг числового значения (поддержка формата "1 234,56" и "1234.56")
  */
 function parseNumericValue(value) {
   if (value === undefined || value === null || value === '') return null;
-  
-  // Если уже число - возвращаем
+
   if (typeof value === 'number') {
-    return value;
+    return Number.isFinite(value) ? value : null;
   }
-  
-  // Если строка - заменяем запятую на точку и парсим
+
   if (typeof value === 'string') {
-    const normalized = value.replace(',', '.').trim();
+    const normalized = value.replace(/[\s\u00A0]/g, '').replace(',', '.').trim();
+    if (!normalized) return null;
     const parsed = parseFloat(normalized);
     return isNaN(parsed) ? null : parsed;
   }
-  
+
   return null;
+}
+
+function findHeaderRowIndex(json) {
+  const limit = Math.min(json.length, 15);
+  for (let i = 0; i < limit; i++) {
+    const row = json[i];
+    if (!row || row.length === 0) continue;
+    const hasType = findColumnIndex(row, ['Тип начисления', 'Тип', 'type']) !== -1;
+    const hasSum = findColumnIndex(row, ['Сумма итого, руб.', 'Сумма итого', 'Сумма', 'sum']) !== -1;
+    if (hasType && hasSum) return i;
+  }
+  return 0;
+}
+
+/**
+ * Парсинг начислений из workbook SheetJS
+ */
+export function parseNacisleniyaFromWorkbook(workbook) {
+  const nacisleniyaSheet =
+    workbook.SheetNames.find(
+      (name) =>
+        name.toLowerCase().includes('начисления') ||
+        name.toLowerCase().includes('nacisleniya')
+    ) || workbook.SheetNames[0];
+
+  const worksheet = workbook.Sheets[nacisleniyaSheet];
+  const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+  if (!json || json.length === 0) return [];
+
+  const headerRowIdx = findHeaderRowIndex(json);
+  const headerRow = json[headerRowIdx] || [];
+  const colIndex = {
+    id: findColumnIndex(headerRow, ['ID начисления', 'ID', 'id']),
+    group: findColumnIndex(headerRow, ['Группа услуг', 'Группа', 'group']),
+    type: findColumnIndex(headerRow, ['Тип начисления', 'Тип', 'type']),
+    article: findColumnIndex(headerRow, ['Артикул', 'article', 'Артикул продавца']),
+    quantity: findColumnIndex(headerRow, ['Количество', 'quantity', 'Кол-во']),
+    sum: findColumnIndex(headerRow, ['Сумма итого, руб.', 'Сумма итого', 'Сумма', 'sum']),
+  };
+
+  if (colIndex.type === -1 || colIndex.sum === -1) {
+    throw new Error('Не найдены обязательные столбцы ("Тип начисления" и "Сумма итого, руб.") на листе начислений');
+  }
+
+  const getCell = (row, idx) => (idx >= 0 && idx < row.length ? row[idx] : undefined);
+  const toTrimmed = (val) => (val !== undefined && val !== null ? String(val).trim() : '');
+
+  const rows = [];
+  for (let i = headerRowIdx + 1; i < json.length; i++) {
+    const row = json[i];
+    if (!row || row.length === 0) continue;
+
+    const id = toTrimmed(getCell(row, colIndex.id));
+    const group = toTrimmed(getCell(row, colIndex.group));
+    const type = toTrimmed(getCell(row, colIndex.type));
+    const article = toTrimmed(getCell(row, colIndex.article));
+    const quantity = parseNumericValue(getCell(row, colIndex.quantity)) ?? 0;
+    const sum = parseNumericValue(getCell(row, colIndex.sum)) ?? 0;
+
+    // Пропускаем только полностью пустые строки (строки без ID сохраняем для Зоны C)
+    if (!id && !group && !type && !article && quantity === 0 && sum === 0) {
+      continue;
+    }
+
+    rows.push({ id, group, type, article, quantity, sum });
+  }
+
+  return rows;
 }
 
 /**
@@ -149,44 +207,7 @@ export function parseNacisleniyaFile(file) {
       try {
         const data = new Uint8Array(e.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
-        
-        const nacisleniyaSheet = workbook.SheetNames.find(name => 
-          name.toLowerCase().includes('начисления') || name.toLowerCase().includes('nacisleniya')
-        ) || workbook.SheetNames[0];
-        
-        const worksheet = workbook.Sheets[nacisleniyaSheet];
-        const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-
-        // Определяем индексы столбцов по заголовкам или используем дефолтные
-        const headerRow = json[0] || [];
-        const colIndex = {
-          id: findColumnIndex(headerRow, ['ID начисления', 'ID', 'id']),
-          group: findColumnIndex(headerRow, ['Группа услуг', 'Группа', 'group']),
-          type: findColumnIndex(headerRow, ['Тип начисления', 'Тип', 'type']),
-          article: findColumnIndex(headerRow, ['Артикул', 'article', 'Артикул продавца']),
-          quantity: findColumnIndex(headerRow, ['Количество', 'quantity', 'Кол-во']),
-          sum: findColumnIndex(headerRow, ['Сумма итого', 'Сумма', 'sum', 'Сумма итого, руб.']),
-        };
-
-        const rows = [];
-        for (let i = 1; i < json.length; i++) {
-          const row = json[i];
-          if (!row || row.length === 0) continue;
-          
-          const id = row[colIndex.id];
-          if (id === undefined || id === null || id === '') continue;
-
-          rows.push({
-            id: String(id).trim(),
-            group: row[colIndex.group] ? String(row[colIndex.group]).trim() : '',
-            type: row[colIndex.type] ? String(row[colIndex.type]).trim() : '',
-            article: row[colIndex.article] ? String(row[colIndex.article]).trim() : '',
-            quantity: Number(row[colIndex.quantity]) || 0,
-            sum: Number(row[colIndex.sum]) || 0,
-          });
-        }
-
-        resolve(rows);
+        resolve(parseNacisleniyaFromWorkbook(workbook));
       } catch (err) {
         reject(err);
       }
@@ -214,6 +235,7 @@ export function buildReference(rows) {
   const emptyArticleIds = new Set();
 
   for (const row of rows) {
+    if (!row.id) continue;
     if (row.article) {
       if (!idArticlesMap.has(row.id)) {
         idArticlesMap.set(row.id, new Set());
@@ -257,6 +279,8 @@ export function buildColumns(rows) {
   const columnsSet = new Map();
 
   for (const row of rows) {
+    // Строки без ID идут в Зону C, не создаём для них пустые колонки в основной таблице
+    if (!row.id) continue;
     const key = `${row.group}|${row.type}`;
     if (!columnsSet.has(key)) {
       columnsSet.set(key, { group: row.group, type: row.type });
@@ -279,31 +303,57 @@ export function buildColumns(rows) {
 export function buildPivot(pairs, columns, rows) {
   const rowsByIdArticleGroupType = new Map();
   const rowsByIdNoArticleGroupType = new Map();
-  const rowsByGroupTypeOnly = new Map();
+  const rowsWithoutId = new Map();
 
   for (const row of rows) {
-    if (row.id && row.article) {
+    if (!row.id) {
+      const typeLabel = row.article ? `${row.type} (${row.article})` : row.type;
+      const key = `${row.group}|${typeLabel}`;
+      if (!rowsWithoutId.has(key)) {
+        rowsWithoutId.set(key, []);
+      }
+      rowsWithoutId.get(key).push(row);
+      continue;
+    }
+
+    if (row.article) {
       const key = `${row.id}|${row.article}|${row.group}|${row.type}`;
       if (!rowsByIdArticleGroupType.has(key)) {
         rowsByIdArticleGroupType.set(key, []);
       }
       rowsByIdArticleGroupType.get(key).push(row);
-    }
-    
-    if (row.id && !row.article) {
+    } else {
       const key = `${row.id}|${row.group}|${row.type}`;
       if (!rowsByIdNoArticleGroupType.has(key)) {
         rowsByIdNoArticleGroupType.set(key, []);
       }
       rowsByIdNoArticleGroupType.get(key).push(row);
     }
-    
-    if (!row.id && !row.article) {
-      const key = `${row.group}|${row.type}`;
-      if (!rowsByGroupTypeOnly.has(key)) {
-        rowsByGroupTypeOnly.set(key, []);
+  }
+
+  // Определяем основную пару (ID+Артикул) для каждого ID, чтобы не дублировать начисления без артикула при нескольких товарах в заказе
+  const primaryPairById = new Map();
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i];
+    if (!primaryPairById.has(pair.id)) {
+      primaryPairById.set(pair.id, i);
+    }
+    if (pair.article) {
+      for (const revKey of REVENUE_KEYS) {
+        const revRows = rowsByIdArticleGroupType.get(`${pair.id}|${pair.article}|${revKey}`);
+        if (revRows && revRows.some((r) => r.sum !== 0)) {
+          const prevIdx = primaryPairById.get(pair.id);
+          const prevPair = pairs[prevIdx];
+          const prevHasRev = prevPair.article && Array.from(REVENUE_KEYS).some((rk) => {
+            const pr = rowsByIdArticleGroupType.get(`${prevPair.id}|${prevPair.article}|${rk}`);
+            return pr && pr.some((r) => r.sum !== 0);
+          });
+          if (!prevHasRev) {
+            primaryPairById.set(pair.id, i);
+          }
+          break;
+        }
       }
-      rowsByGroupTypeOnly.get(key).push(row);
     }
   }
 
@@ -311,9 +361,9 @@ export function buildPivot(pairs, columns, rows) {
   const zoneB = [];
   const zoneC = [];
 
-  const revenueKey = 'Продажи|Выручка';
-
-  for (const pair of pairs) {
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i];
+    const isPrimaryForId = primaryPairById.get(pair.id) === i;
     const rowData = {
       id: pair.id,
       article: pair.article,
@@ -334,31 +384,38 @@ export function buildPivot(pairs, columns, rows) {
       let sum = 0;
       let found = false;
 
-      const keyWithArticle = `${pair.id}|${pair.article}|${col.group}|${col.type}`;
-      const matchingRows = rowsByIdArticleGroupType.get(keyWithArticle);
-      if (matchingRows) {
-        for (const r of matchingRows) {
-          sum += r.sum;
-          found = true;
-          if (colKey === revenueKey && r.quantity) {
-            rowData.quantity = r.quantity;
+      if (pair.article) {
+        const keyWithArticle = `${pair.id}|${pair.article}|${col.group}|${col.type}`;
+        const matchingRows = rowsByIdArticleGroupType.get(keyWithArticle);
+        if (matchingRows) {
+          for (const r of matchingRows) {
+            sum += r.sum;
+            found = true;
+            if (isRevenueKey(colKey) && r.quantity) {
+              rowData.quantity += r.quantity;
+            }
           }
         }
       }
 
-      const keyNoArticle = `${pair.id}|${col.group}|${col.type}`;
-      const noArticleRows = rowsByIdNoArticleGroupType.get(keyNoArticle);
-      if (noArticleRows) {
-        for (const r of noArticleRows) {
-          sum += r.sum;
-          found = true;
+      if (isPrimaryForId) {
+        const keyNoArticle = `${pair.id}|${col.group}|${col.type}`;
+        const noArticleRows = rowsByIdNoArticleGroupType.get(keyNoArticle);
+        if (noArticleRows) {
+          for (const r of noArticleRows) {
+            sum += r.sum;
+            found = true;
+            if (isRevenueKey(colKey) && r.quantity) {
+              rowData.quantity += r.quantity;
+            }
+          }
         }
       }
 
       if (found) {
         rowData.values[colKey] = sum;
         rowData.sumOnRS += sum;
-        if (colKey === revenueKey && sum !== 0) {
+        if (isRevenueKey(colKey) && sum !== 0) {
           hasRevenue = true;
         }
       }
@@ -371,13 +428,15 @@ export function buildPivot(pairs, columns, rows) {
     }
   }
 
-  for (const [key, matchingRows] of rowsByGroupTypeOnly) {
+  for (const [key, matchingRows] of rowsWithoutId) {
     let sum = 0;
     for (const r of matchingRows) {
       sum += r.sum;
     }
-    const [group, type] = key.split('|');
-    zoneC.push({ type: `${group} | ${type}`, sum });
+    const sepIdx = key.indexOf('|');
+    const group = key.slice(0, sepIdx);
+    const type = key.slice(sepIdx + 1);
+    zoneC.push({ type: group ? `${group} | ${type}` : type, sum });
   }
 
   return { zoneA, zoneB, zoneC };
@@ -468,7 +527,7 @@ export function calcTotals(zoneA, zoneB, zoneC, columns, priceRef) {
 
   const totalToList = totalToListA + totalToListB + totalToListC;
   const percentOnRS = totalByRRC ? totalToList / totalByRRC : null;
-  const percentCosts = percentOnRS ? percentOnRS - 1 : null;
+  const percentCosts = percentOnRS !== null ? percentOnRS - 1 : null;
   const totalWithoutB = totalToListA + totalToListC;
   const percentWithoutB = totalByRRC ? totalWithoutB / totalByRRC : null;
 

@@ -29,14 +29,15 @@ export function exportToXlsx(zoneA, zoneB, zoneC, columns, totals, priceRef, add
   let spanStart = 2;
 
   for (const col of columns) {
-    if (col.group !== currentGroup) {
+    const groupName = col.group || 'Без группы';
+    if (groupName !== currentGroup) {
       if (currentGroup !== null) {
         groupSpans.push({ group: currentGroup, start: spanStart, end: headerRow1.length - 1 });
       }
-      currentGroup = col.group;
+      currentGroup = groupName;
       spanStart = headerRow1.length;
     }
-    headerRow1.push(col.type);
+    headerRow1.push(groupName);
   }
   if (currentGroup !== null) {
     groupSpans.push({ group: currentGroup, start: spanStart, end: headerRow1.length - 1 });
